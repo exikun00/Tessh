@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_bg">#FF0D0C0C</color>
+    <color name="brand_surface">#FF161515</color>
+    <color name="brand_elevated">#FF1F1D1E</color>
+    <color name="brand_border">#FF2B2829</color>
+    <color name="brand_primary">#FFE61E4D</color>
+    <color name="brand_accent">#FFC4163F</color>
+    <color name="brand_crimson_bg">#FF261217</color>
+    <color name="brand_cream">#FFEAE4DC</color>
+    <color name="brand_muted">#FF9A9491</color>
+    <color name="brand_dim">#FF66615F</color>
+</resources>

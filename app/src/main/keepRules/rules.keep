@@ -1,0 +1,17 @@
+# Add project specific R8 rules here.
+# AGP will combine all keep rule files in src/main/keepRules to pass to R8.
+
+# Keep Kotlin stdlib multi-file facade hierarchies intact (prevents IllegalAccessError
+# from R8 repackaging package-private *Kt__*Kt subclasses out of their package).
+-keep class kotlin.** { *; }
+
+# Keep Coroutines ServiceLoader providers (e.g. AndroidDispatcherFactory).
+-keep class kotlinx.coroutines.internal.MainDispatcherFactory { *; }
+-keep class * implements kotlinx.coroutines.internal.MainDispatcherFactory { *; }
+-keep class kotlinx.coroutines.CoroutineExceptionHandler { *; }
+-keep class * implements kotlinx.coroutines.CoroutineExceptionHandler { *; }
+
+# Keep kotlinx.serialization generated serializers for device sync protocol models.
+-keepattributes *Annotation*, InnerClasses
+-keep class com.exikun00.tessh.core.sync.protocol.** { *; }
+-keep class com.exikun00.tessh.domain.sync.** { *; }
