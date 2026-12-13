@@ -30,9 +30,11 @@ deploymentTargetDropDown.xml
 render.experimental.xml
 
 # Keystore files
+keystores/
 *.jks
 *.keystore
 keystore.properties
+*keystore*.properties
 
 # Google Services (e.g. APIs or Firebase)
 google-services.json
