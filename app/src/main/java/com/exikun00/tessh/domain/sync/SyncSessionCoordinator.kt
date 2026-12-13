@@ -126,6 +126,11 @@ class SyncSessionCoordinator @Inject constructor(
     private var discoveryJob: Job? = null
     private var acceptJob: Job? = null
     private var sessionJob: Job? = null
+    private var activeReaderJob: Job? = null
+    private var activeHeartbeatJob: Job? = null
+
+    @Volatile
+    private var localCancelReason: String? = null
 
     private var activeConnection: SyncConnection? = null
     private var activeChannel: SyncSecureChannel? = null
@@ -160,6 +165,7 @@ class SyncSessionCoordinator @Inject constructor(
     }
 
     fun startDiscovery() {
+        localCancelReason = null
         stopAllInternal()
         sessionJob = scope.launch {
             try {
@@ -230,6 +236,7 @@ class SyncSessionCoordinator @Inject constructor(
             _state.value = SyncSessionState.Failed("Dirección IP o puerto inválido")
             return
         }
+        localCancelReason = null
         stopDiscoveryOnly()
         sessionJob?.cancel()
         sessionJob = scope.launch {
@@ -352,18 +359,22 @@ class SyncSessionCoordinator @Inject constructor(
     }
 
     fun cancelSession(reason: String = "Sincronización cancelada por el usuario") {
+        localCancelReason = reason
         scope.launch {
             runCatching {
                 if (activeChannel != null && activeConnection != null) {
                     sendEncrypted(SyncWireMessage.Abort(reason))
                 }
             }
+            val runningSession = sessionJob
             stopAllInternal()
+            runningSession?.join()
             _state.value = SyncSessionState.Failed(message = reason, wasCancelled = true)
         }
     }
 
     fun resetToIdle() {
+        localCancelReason = null
         stopAllInternal()
         _state.value = SyncSessionState.Idle
     }
@@ -377,6 +388,7 @@ class SyncSessionCoordinator @Inject constructor(
         val ephKeyPair = SyncEphemeralKeyPair.generate()
         val localNonce = SyncCrypto.generateNonce()
         var heartbeatJob: Job? = null
+        var readerJob: Job? = null
 
         try {
             // 1. Plaintext X25519 + nonce handshake
@@ -474,19 +486,6 @@ class SyncSessionCoordinator @Inject constructor(
             val peerPlanDeferred = CompletableDeferred<SyncMergePlan>()
             val peerCommitDoneDeferred = CompletableDeferred<SyncWireMessage.CommitDone>()
 
-            _state.value = SyncSessionState.AwaitingPairingConfirm(
-                isInitiator = isInitiator,
-                localDeviceName = localIdentity.deviceName,
-                peerDeviceId = peerDeviceId,
-                peerDeviceName = peerDeviceName,
-                sasCode = handshakeMaterial.sasCode,
-                categories = effectiveCategories,
-                localConfirmed = false,
-                peerConfirmed = false,
-                biometricRequired = needsBiometric,
-                biometricVerified = !needsBiometric
-            )
-
             // Start heartbeat loop
             heartbeatJob = scope.launch {
                 while (isActive) {
@@ -496,9 +495,10 @@ class SyncSessionCoordinator @Inject constructor(
                     }.onFailure { break }
                 }
             }
+            activeHeartbeatJob = heartbeatJob
 
-            // Start encrypted reader loop
-            val readerJob = scope.launch {
+            // Start encrypted reader loop before exposing AwaitingPairingConfirm
+            readerJob = scope.launch {
                 try {
                     while (isActive) {
                         val msg = receiveEncrypted(connection, channel)
@@ -581,6 +581,20 @@ class SyncSessionCoordinator @Inject constructor(
                     peerCommitDoneDeferred.completeExceptionally(t)
                 }
             }
+            activeReaderJob = readerJob
+
+            _state.value = SyncSessionState.AwaitingPairingConfirm(
+                isInitiator = isInitiator,
+                localDeviceName = localIdentity.deviceName,
+                peerDeviceId = peerDeviceId,
+                peerDeviceName = peerDeviceName,
+                sasCode = handshakeMaterial.sasCode,
+                categories = effectiveCategories,
+                localConfirmed = false,
+                peerConfirmed = false,
+                biometricRequired = needsBiometric,
+                biometricVerified = !needsBiometric
+            )
 
             // 2. Wait for local SAS confirmation, send token, then wait for peer SAS confirmation
             localPairingGate!!.await()
@@ -701,8 +715,8 @@ class SyncSessionCoordinator @Inject constructor(
 
             // Wait briefly for peer's CommitDone confirmation
             val peerDone = runCatching { peerCommitDoneDeferred.await() }.getOrNull()
-            readerJob.cancel()
-            heartbeatJob.cancel()
+            readerJob?.cancel()
+            heartbeatJob?.cancel()
 
             if (peerDone != null && !peerDone.success) {
                 _state.value = SyncSessionState.Failed(
@@ -723,16 +737,19 @@ class SyncSessionCoordinator @Inject constructor(
         } catch (_: CancellationException) {
             // Cancelled cleanly by caller
         } catch (t: Throwable) {
-            runCatching {
-                if (activeChannel != null && activeConnection != null) {
-                    sendEncrypted(SyncWireMessage.Abort(t.message ?: "Error de sincronización"))
+            if (localCancelReason == null) {
+                runCatching {
+                    if (activeChannel != null && activeConnection != null) {
+                        sendEncrypted(SyncWireMessage.Abort(t.message ?: "Error de sincronización"))
+                    }
                 }
+                _state.value = SyncSessionState.Failed(
+                    message = t.message ?: "Error durante la sincronización"
+                )
             }
-            _state.value = SyncSessionState.Failed(
-                message = t.message ?: "Error durante la sincronización"
-            )
         } finally {
             ephKeyPair.clear()
+            readerJob?.cancel()
             heartbeatJob?.cancel()
             cleanupActiveSession()
         }
@@ -802,6 +819,10 @@ class SyncSessionCoordinator @Inject constructor(
 
     private fun stopAllInternal() {
         stopDiscoveryOnly()
+        activeReaderJob?.cancel()
+        activeReaderJob = null
+        activeHeartbeatJob?.cancel()
+        activeHeartbeatJob = null
         sessionJob?.cancel()
         sessionJob = null
         cleanupActiveSession()
